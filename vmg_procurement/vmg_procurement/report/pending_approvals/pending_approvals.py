@@ -9,6 +9,9 @@ from frappe import _
 from frappe.utils import date_diff, nowdate
 
 PENDING_STATES_TO_ROLE = {
+	"Pending Site Operation Manager Approval": "VMG Site Operation Manager",
+	# retired with the requisition workflow rebuild, kept so a document that
+	# was mid-flight at the time still reports who it is waiting on
 	"Pending Division Approval": "VMG Division Manager",
 	"Pending CFO Approval": "VMG CFO",
 	"Pending GM Approval": "VMG General Manager",

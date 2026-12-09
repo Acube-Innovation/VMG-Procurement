@@ -250,3 +250,137 @@ BUILD COMPLETE: all 16 steps migrated and tested. Field gotcha discovered in
 step 16: an editable field with `fetch_from` and WITHOUT `fetch_if_empty` is
 clobbered server-side by the fetched value on every save - always set
 fetch_if_empty on user-editable fetch fields (fixed on PR/SUR/PPE `project`).
+
+## Post-Build Change Set (client review round 1)
+
+Fifteen client changes applied after BUILD COMPLETE. Conventions now in force:
+
+- **PR approval chain** is Site Employee -> Site Operation Manager ->
+  Purchase Department: workflow states `Pending Site Operation Manager
+  Approval` -> `Pending Procurement Approval` -> `Approved`, approver roles
+  `VMG Site Operation Manager` then `VMG Procurement User`. Role
+  `VMG Site Operation Manager` is new (fixture). Stamps are
+  `site_ops_approved_by/_on` and `procurement_approved_by/_on`; the legacy
+  division/CFO/GM stamp fields stay on the form but only `depends_on` their
+  own value so old documents still print their history. Documents on the
+  retired states were moved by patch
+  `rebuild_pr_site_operation_workflow.py`. The PR `items` table is no longer
+  `reqd`.
+- **VMG Quotation Comparison has no workflow.** Submit IS the decision, and
+  the status says so: `before_submit` sets `status = "Submitted"` (set in
+  before_submit, not db_set in on_submit, so the "VMG QC Submitted"
+  notification sees a Value Change). Nothing writes `workflow_state` any more
+  and the field is only shown when an old comparison carries one;
+  `compute_ordered_status` runs Submitted -> Partially Ordered -> Ordered.
+  `make_lpo_from_comparison` only requires docstatus 1 and a non-Rejected
+  status. Ticking `is_selected` on a
+  VMG Comparison Supplier row now drives the selection: `sync_selection()`
+  calls `adopt_ticked_supplier_row()`, which adopts the freshly ticked row
+  (and throws if more than one new tick appears), and the form JS pulls the
+  supplier/quotation details into the Selection tab. Patch
+  `drop_qc_approval_workflow.py` stamped existing comparisons and deleted the
+  old `VMG Quotation Comparison Approval` workflow.
+- **LPO addresses**: no Address-doctype plumbing for delivery any more. The
+  delivery block is three manual fields `delivery_contact_name`,
+  `delivery_contact_mobile`, `delivery_details` (Small Text, mandatory on
+  submit); the old `delivery_address*` / `new_*_address_*` fields are hidden +
+  read-only and kept only for old documents. `invoicing_address` is
+  **always** derived from the company by `get_company_billing_address()`
+  (pin order: `VMG Procurement Settings.company_invoicing_address` ->
+  Company primary address -> first enabled Billing address -> default) and is
+  read-only. LPO gained a mandatory `company` field (do NOT give it a
+  `default` of `":Company"` - that crashes `frappe.new_doc`; a Link field
+  named `company` picks the default up on its own).
+- **LPO `expected_order_no`** shows the name the document will get, via
+  whitelisted `peek_next_order_no(division, order_date)`. `tabSeries` has no
+  `modified` column, so read `current` with raw SQL, never
+  `frappe.db.get_value("Series", ...)`.
+- **Payment schedules**: child DocType `VMG Payment Schedule` (payment_term,
+  description, due_date_based_on, credit_days, due_date, invoice_portion,
+  payment_amount) on a `payment_schedule` table field of BOTH VMG Supplier
+  Quotation (what the supplier quoted) and VMG Local Purchase Order (what was
+  agreed). Shared logic is in `utils/payment_schedule.py`: `price_schedule()`
+  prorates the receiving document's total by `invoice_portion` and dates each
+  instalment, `validate_portions()` demands 100% when any row carries a
+  portion, `get_quotation_schedule()` is the whitelisted pull for the order
+  form. The LPO fills its rows from the linked quotation only when it has none
+  of its own (`set_payment_schedule_from_quotation()`), so an edited schedule
+  is never overwritten, and the form has a "Get Payment Terms from Quotation"
+  button. SQ keeps its free-text `payment_terms` for what the supplier wrote;
+  the F04/F04A prints show the table when rows exist and fall back to that
+  text, and the SQ print lists the instalments under it.
+- **LPO approval runs on a DRAFT.** Workflow states `Pending CFO Approval`,
+  `Pending GM Approval` and `Rejected` all carry doc_status 0, `Approved`
+  carries 1, so the General Manager's approval IS the submit (the first action
+  is therefore called "Send for Approval", not "Submit"). A rejection hands
+  the draft straight back to the purchase department, who edit it and use
+  `Rejected --Resubmit--> Pending CFO Approval`; `handle_resubmission()` (now
+  in validate, not before_update_after_submit) demands
+  `rectification_remarks`, archives the old reason into `rejection_history`
+  and clears the CFO/GM stamps. There is no cancel-and-amend path any more.
+  Consequences to respect when touching this file: the submit-time policy
+  checks live in `validate_ready_for_approval()` and run when the order LEAVES
+  Draft (so the CFO is never handed an order the GM's approval would refuse)
+  as well as in before_submit; `stamp_approval()` sets the fields in validate
+  instead of db_setting them after submit; `set_draft_status()` maps the draft
+  states onto status (Pending Approval / Rejected) and on_submit sets
+  "To Receive"; `validate_direct_order_permission()` only fires while the
+  route is being set, or a CFO without the procurement role could not save;
+  anything counting orders awaiting approval must filter docstatus 0 (the
+  "VMG LPOs Pending Approval" number card does).
+- **Job number**: custom field `Project.vmg_job_number`; PR and LPO carry
+  `job_number` with `fetch_from` + `fetch_if_empty`.
+- **Supplier quick entry** gained `vmg_contact_person_name`,
+  `vmg_contact_mobile_no`, `vmg_contact_email_id` (allow_in_quick_entry).
+  `utils/supplier.py:sync_primary_contact` (hooked on Supplier `on_update`,
+  which also fires on insert) creates/links the Contact, sets
+  `supplier_primary_contact`, and db_sets `mobile_no`/`email_id` - ERPNext's
+  own `create_primary_contact` only copies them when they are already set and
+  they are read-only on the form.
+- **Print formats**: F01 lost the White Copy / Blue Copy footer table. F04
+  takes the company from `doc.company`, prints the derived delivery/invoicing
+  blocks and a bigger Order No. New landscape-free portrait format
+  **VMG-PRO-F04A** (`VMG Local Purchase Order VMG-PRO-F04A`) modelled on the
+  client's reference PO: boxed two-column header, grey items table, amount in
+  words, payment terms, special instructions, billing-address note and a
+  three-column approvals row.
+- **Letter head convention** - every format that prints the letter head needs
+  this pair of rules: cap the header image (`.vmg-lh img, .letter-head img
+  { max-height: 22mm; width: auto; }`) and crop the footer banner's blank top
+  half (`overflow: hidden` wrapper + `margin-top: -9.4% !important`), or the
+  logo blows up to ~39mm and the footer pushes a blank page 2. The letter head
+  itself cannot be patched as HTML: `Letter Head.set_image()` rebuilds
+  `content`/`footer` from the image plus the width/height/align fields on
+  every save, so patch those fields (`fix_letter_head_footer.py`).
+- **Fixtures beat module files.** `frappe.migrate` runs pre-model patches ->
+  `sync_all()` -> post-model patches -> `sync_fixtures()`, and fixtures are
+  imported with `force=True`. Any change to a print format, workflow, role or
+  custom field MUST be mirrored into `fixtures/`, or the next migrate quietly
+  reverts it. Keep `fixtures/print_format.json` in step with the module files.
+- **Notification.enabled cannot be changed from a module file.** frappe's
+  `import_file.ignore_values` preserves `Notification.enabled` (also
+  `Print Format.disabled`, several Report fields) from the DB, so disabling a
+  shipped notification needs a patch -
+  `retire_stale_approval_notifications.py`, which also deletes the two
+  requisition notifications that were renamed
+  (`VMG PR Pending Division Approval` -> `VMG PR Pending Site Ops Approval`,
+  `VMG PR Pending CFO Approval` -> `VMG PR Pending Procurement Approval`).
+  Notification is not a fixture, so a delete sticks.
+- Client still owes: Company `tax_id` (the TRN prints blank until it is
+  filled), `VMG Procurement Settings -> Company Invoicing Address` pinned to
+  the right Billing address, and the `VMG Site Operation Manager` role
+  assigned to the site operation managers.
+
+Round 2 of the client review changed three of the round-1 decisions above, and
+the bullets state the current behaviour: LPO approval moved onto the draft (so
+"Rectify in a New Draft" is gone), a submitted comparison is "Submitted" rather
+than "Approved", and the payment terms table became the shared VMG Payment
+Schedule fed from the supplier quotation. Patches: `lpo_approval_in_draft.py`
+(moves the workflow and returns the orders caught mid-approval to draft),
+`qc_status_submitted.py`, `drop_lpo_payment_term_doctype.py`. Gotcha found in
+round 2: a Workflow that arrived as a FIXTURE can reference a Workflow Action
+Master that was never created, because fixture imports skip link validation
+while an ordinary `workflow.save()` does not - create the action masters before
+re-saving a workflow in a patch. Also `frappe.copy_doc` keeps no_copy fields by
+default (`ignore_no_copy=True`), which drags `workflow_state` along and makes
+the copy unsavable: pass `ignore_no_copy=False` in test scripts.

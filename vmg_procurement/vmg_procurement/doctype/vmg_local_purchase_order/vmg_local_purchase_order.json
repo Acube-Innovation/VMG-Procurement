@@ -6,6 +6,8 @@
  "field_order": [
   "order_details_section",
   "order_date",
+  "company",
+  "expected_order_no",
   "supplier",
   "supplier_name",
   "division",
@@ -17,6 +19,9 @@
   "delivery_week_number",
   "service_visit_date",
   "addresses_section",
+  "delivery_contact_name",
+  "delivery_contact_mobile",
+  "delivery_details",
   "delivery_address",
   "delivery_address_display",
   "new_delivery_address_line1",
@@ -59,11 +64,17 @@
   "in_words",
   "terms_section",
   "terms_template",
+  "payment_schedule_section",
+  "payment_schedule",
+  "payment_schedule_summary",
+  "terms_body_section",
   "terms",
   "approval_log_section",
   "cfo_approved_by",
   "cfo_approved_on",
   "rejection_reason",
+  "rectification_remarks",
+  "rejection_history",
   "column_break_approval",
   "gm_approved_by",
   "gm_approved_on",
@@ -98,6 +109,21 @@
    "in_standard_filter": 1,
    "label": "Order Date",
    "reqd": 1
+  },
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "label": "Company",
+   "options": "Company",
+   "reqd": 1
+  },
+  {
+   "depends_on": "eval:doc.__islocal",
+   "description": "The number this order will be saved under. It is reserved only when you save.",
+   "fieldname": "expected_order_no",
+   "fieldtype": "Data",
+   "label": "Order No (on save)",
+   "read_only": 1
   },
   {
    "fieldname": "supplier",
@@ -135,6 +161,8 @@
    "options": "Project"
   },
   {
+   "fetch_from": "project.vmg_job_number",
+   "fetch_if_empty": 1,
    "fieldname": "job_number",
    "fieldtype": "Data",
    "label": "Job Number"
@@ -171,15 +199,34 @@
    "label": "Addresses"
   },
   {
+   "fieldname": "delivery_contact_name",
+   "fieldtype": "Data",
+   "label": "Delivery Contact Name"
+  },
+  {
+   "fieldname": "delivery_contact_mobile",
+   "fieldtype": "Data",
+   "label": "Delivery Contact Mobile",
+   "options": "Phone"
+  },
+  {
+   "fieldname": "delivery_details",
+   "fieldtype": "Small Text",
+   "label": "Delivery Details"
+  },
+  {
    "description": "Defaults to the supplier's address. Leave empty and fill the address lines below to create one.",
    "fieldname": "delivery_address",
    "fieldtype": "Link",
+   "hidden": 1,
    "label": "Delivery Address",
-   "options": "Address"
+   "options": "Address",
+   "read_only": 1
   },
   {
    "fieldname": "delivery_address_display",
    "fieldtype": "Small Text",
+   "hidden": 1,
    "label": "Delivery Address Display",
    "read_only": 1
   },
@@ -200,11 +247,12 @@
    "fieldtype": "Column Break"
   },
   {
-   "description": "Defaults to the supplier's address. Leave empty and fill the address lines below to create one.",
+   "description": "The company's billing address, filled in automatically.",
    "fieldname": "invoicing_address",
    "fieldtype": "Link",
-   "label": "Invoicing Address",
-   "options": "Address"
+   "label": "Invoicing Address (Company)",
+   "options": "Address",
+   "read_only": 1
   },
   {
    "fieldname": "invoicing_address_display",
@@ -354,6 +402,29 @@
    "options": "Terms and Conditions"
   },
   {
+   "fieldname": "payment_schedule_section",
+   "fieldtype": "Section Break",
+   "label": "Payment Schedule"
+  },
+  {
+   "description": "Pulled from the supplier quotation when one is linked; edit the rows to match what was actually agreed.",
+   "fieldname": "payment_schedule",
+   "fieldtype": "Table",
+   "label": "Payment Schedule",
+   "options": "VMG Payment Schedule"
+  },
+  {
+   "fieldname": "payment_schedule_summary",
+   "fieldtype": "Small Text",
+   "label": "Payment Schedule Summary",
+   "read_only": 1
+  },
+  {
+   "fieldname": "terms_body_section",
+   "fieldtype": "Section Break",
+   "label": "Terms and Conditions"
+  },
+  {
    "fetch_from": "terms_template.terms",
    "fetch_if_empty": 1,
    "fieldname": "terms",
@@ -460,6 +531,22 @@
    "no_copy": 1
   },
   {
+   "allow_on_submit": 1,
+   "depends_on": "eval:doc.workflow_state=='Rejected' || doc.rectification_remarks",
+   "description": "What the purchase department corrected before sending the order back for approval.",
+   "fieldname": "rectification_remarks",
+   "fieldtype": "Small Text",
+   "label": "Rectification Remarks"
+  },
+  {
+   "allow_on_submit": 1,
+   "depends_on": "eval:doc.rejection_history",
+   "fieldname": "rejection_history",
+   "fieldtype": "Small Text",
+   "label": "Rejection History",
+   "read_only": 1
+  },
+  {
    "collapsible": 1,
    "fieldname": "supplier_issue_section",
    "fieldtype": "Section Break",
@@ -533,78 +620,102 @@
    "description": "No delivery address is on file for this supplier. Fill this in and an Address will be created against the supplier when the order is submitted.",
    "fieldname": "new_delivery_address_line1",
    "fieldtype": "Data",
-   "label": "Address Line 1"
+   "hidden": 1,
+   "label": "Address Line 1",
+   "read_only": 1
   },
   {
    "depends_on": "eval:!doc.delivery_address",
    "fieldname": "new_delivery_address_line2",
    "fieldtype": "Data",
-   "label": "Address Line 2"
+   "hidden": 1,
+   "label": "Address Line 2",
+   "read_only": 1
   },
   {
    "depends_on": "eval:!doc.delivery_address",
    "fieldname": "new_delivery_address_city",
    "fieldtype": "Data",
-   "label": "City"
+   "hidden": 1,
+   "label": "City",
+   "read_only": 1
   },
   {
    "depends_on": "eval:!doc.delivery_address",
    "fieldname": "new_delivery_address_state",
    "fieldtype": "Data",
-   "label": "State / Emirate"
+   "hidden": 1,
+   "label": "State / Emirate",
+   "read_only": 1
   },
   {
    "depends_on": "eval:!doc.delivery_address",
    "fieldname": "new_delivery_address_pincode",
    "fieldtype": "Data",
-   "label": "Postal Code"
+   "hidden": 1,
+   "label": "Postal Code",
+   "read_only": 1
   },
   {
    "default": "United Arab Emirates",
    "depends_on": "eval:!doc.delivery_address",
    "fieldname": "new_delivery_address_country",
    "fieldtype": "Link",
+   "hidden": 1,
    "label": "Country",
-   "options": "Country"
+   "options": "Country",
+   "read_only": 1
   },
   {
    "depends_on": "eval:!doc.invoicing_address",
    "description": "No invoicing address is on file for this supplier. Fill this in and an Address will be created against the supplier when the order is submitted.",
    "fieldname": "new_invoicing_address_line1",
    "fieldtype": "Data",
-   "label": "Address Line 1"
+   "hidden": 1,
+   "label": "Address Line 1",
+   "read_only": 1
   },
   {
    "depends_on": "eval:!doc.invoicing_address",
    "fieldname": "new_invoicing_address_line2",
    "fieldtype": "Data",
-   "label": "Address Line 2"
+   "hidden": 1,
+   "label": "Address Line 2",
+   "read_only": 1
   },
   {
    "depends_on": "eval:!doc.invoicing_address",
    "fieldname": "new_invoicing_address_city",
    "fieldtype": "Data",
-   "label": "City"
+   "hidden": 1,
+   "label": "City",
+   "read_only": 1
   },
   {
    "depends_on": "eval:!doc.invoicing_address",
    "fieldname": "new_invoicing_address_state",
    "fieldtype": "Data",
-   "label": "State / Emirate"
+   "hidden": 1,
+   "label": "State / Emirate",
+   "read_only": 1
   },
   {
    "depends_on": "eval:!doc.invoicing_address",
    "fieldname": "new_invoicing_address_pincode",
    "fieldtype": "Data",
-   "label": "Postal Code"
+   "hidden": 1,
+   "label": "Postal Code",
+   "read_only": 1
   },
   {
    "default": "United Arab Emirates",
    "depends_on": "eval:!doc.invoicing_address",
    "fieldname": "new_invoicing_address_country",
    "fieldtype": "Link",
+   "hidden": 1,
    "label": "Country",
-   "options": "Country"
+   "options": "Country",
+   "read_only": 1
   }
  ],
  "index_web_pages_for_search": 1,

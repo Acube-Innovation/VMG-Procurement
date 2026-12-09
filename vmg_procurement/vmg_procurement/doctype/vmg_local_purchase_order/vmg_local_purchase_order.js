@@ -1,20 +1,8 @@
 // Copyright (c) 2026, VMG and contributors
 // For license information, please see license.txt
 
-// Mirrors ADDRESS_SLOTS in vmg_local_purchase_order.py.
-const ADDRESS_SLOTS = [
-	{
-		link_field: "delivery_address",
-		display_field: "delivery_address_display",
-		preferred_key: "is_shipping_address",
-	},
-	{
-		link_field: "invoicing_address",
-		display_field: "invoicing_address_display",
-		preferred_key: "is_primary_address",
-	},
-];
-
+// Delivery is typed on the order (contact name, mobile, free text) and the
+// invoicing address is always the company's own, filled in by the server.
 frappe.ui.form.on("VMG Local Purchase Order", {
 	onload(frm) {
 		// mapped drafts (from comparison / requisition / repeat order) arrive
@@ -22,37 +10,40 @@ frappe.ui.form.on("VMG Local Purchase Order", {
 		if (frm.is_new()) {
 			apply_default_expense_account(frm, frm.doc.items || []);
 		}
+		show_expected_order_no(frm);
 	},
 
 	items_add(frm, cdt, cdn) {
 		apply_default_expense_account(frm, [locals[cdt][cdn]]);
 	},
 
-	supplier(frm) {
-		// delivery wants the supplier's shipping address, invoicing its primary
-		// one; an address already on the order (a repeat order, say) wins
-		ADDRESS_SLOTS.forEach((slot) => fill_default_address(frm, slot));
+	division(frm) {
+		show_expected_order_no(frm);
 	},
 
-	delivery_address(frm) {
-		set_address_display(frm, "delivery_address", "delivery_address_display");
+	order_date(frm) {
+		show_expected_order_no(frm);
 	},
 
-	invoicing_address(frm) {
-		set_address_display(frm, "invoicing_address", "invoicing_address_display");
+	supplier_quotation(frm) {
+		// a fresh quotation brings its own payment schedule; an order that
+		// already carries one keeps it until the buyer asks for the new rows
+		if (!frm.doc.supplier_quotation || (frm.doc.payment_schedule || []).length) {
+			return;
+		}
+		pull_payment_schedule(frm, { silent: true });
 	},
 
 	refresh(frm) {
+		show_expected_order_no(frm);
 		frm.set_query("expense_account", "items", () => ({
 			filters: { root_type: "Expense", is_group: 0 },
 		}));
-		// only ever offer addresses that belong to the supplier
-		["delivery_address", "invoicing_address"].forEach((field) => {
-			frm.set_query(field, () => ({
-				query: "frappe.contacts.doctype.address.address.address_query",
-				filters: { link_doctype: "Supplier", link_name: frm.doc.supplier || "" },
-			}));
-		});
+		frm.set_query("supplier_contact", () => ({
+			query: "frappe.contacts.doctype.contact.contact.contact_query",
+			filters: { link_doctype: "Supplier", link_name: frm.doc.supplier || "" },
+		}));
+		add_payment_schedule_button(frm);
 		if (frm.doc.docstatus === 0 && !frm.is_new()) {
 			frm.add_custom_button(__("Get Items from Previous Order"), () => {
 				if (!frm.doc.supplier) {
@@ -184,38 +175,65 @@ function set_week_number(frm) {
 	}
 }
 
-// Default Expense Account from VMG Procurement Settings, applied to draft
-// rows that have none (the server applies the same default again on save)
-// Pull the supplier's default address into one slot, leaving it empty when the
-// supplier has none on file: the address lines on the form then take over.
-function fill_default_address(frm, slot) {
-	if (!frm.doc.supplier || frm.doc[slot.link_field]) return;
-	frappe.call({
-		method:
-			"vmg_procurement.vmg_procurement.doctype.vmg_local_purchase_order" +
-			".vmg_local_purchase_order.get_supplier_default_address",
-		args: { supplier: frm.doc.supplier, preferred_key: slot.preferred_key },
-		callback(r) {
-			if (r.message) frm.set_value(slot.link_field, r.message);
-		},
-	});
-}
-
-// Render the chosen address into its read-only text area straight away, rather
-// than waiting for the server to fill it in on save.
-function set_address_display(frm, link_field, display_field) {
-	const address = frm.doc[link_field];
-	if (!address) {
-		frm.set_value(display_field, "");
+// The number this order will be saved under. Peeked, never reserved: opening
+// a draft and walking away must not burn a number off the series.
+function show_expected_order_no(frm) {
+	if (!frm.is_new()) {
 		return;
 	}
-	frappe.call({
-		method: "frappe.contacts.doctype.address.address.get_address_display",
-		args: { address_dict: address },
-		callback(r) {
-			frm.set_value(display_field, r.message || "");
-		},
-	});
+	if (!frm.doc.division) {
+		frm.set_value("expected_order_no", "");
+		return;
+	}
+	frappe
+		.xcall(
+			"vmg_procurement.vmg_procurement.doctype.vmg_local_purchase_order" +
+				".vmg_local_purchase_order.peek_next_order_no",
+			{ division: frm.doc.division, order_date: frm.doc.order_date }
+		)
+		.then((name) => frm.set_value("expected_order_no", name || ""));
+}
+
+// 3: the quoted instalments are the starting point for the order's own
+// schedule, and stay editable once pulled.
+function add_payment_schedule_button(frm) {
+	if (frm.doc.docstatus !== 0 || !frm.doc.supplier_quotation) {
+		return;
+	}
+	frm.add_custom_button(__("Get Payment Terms from Quotation"), () =>
+		pull_payment_schedule(frm)
+	);
+}
+
+function pull_payment_schedule(frm, { silent = false } = {}) {
+	return frappe
+		.xcall("vmg_procurement.utils.payment_schedule.get_quotation_schedule", {
+			supplier_quotation: frm.doc.supplier_quotation,
+		})
+		.then((rows) => {
+			if (!rows || !rows.length) {
+				if (!silent) {
+					frappe.msgprint(
+						__("Quotation {0} carries no payment schedule", [
+							frm.doc.supplier_quotation,
+						])
+					);
+				}
+				return;
+			}
+			frm.clear_table("payment_schedule");
+			rows.forEach((row) => frm.add_child("payment_schedule", row));
+			frm.refresh_field("payment_schedule");
+			if (!silent) {
+				frappe.show_alert({
+					message: __("{0} payment term(s) pulled from {1}", [
+						rows.length,
+						frm.doc.supplier_quotation,
+					]),
+					indicator: "green",
+				});
+			}
+		});
 }
 
 function apply_default_expense_account(frm, rows) {

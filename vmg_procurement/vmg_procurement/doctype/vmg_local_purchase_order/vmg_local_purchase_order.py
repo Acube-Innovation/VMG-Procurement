@@ -1,8 +1,6 @@
 # Copyright (c) 2026, VMG and contributors
 # For license information, please see license.txt
 
-from typing import NamedTuple
-
 import frappe
 from frappe import _
 from frappe.contacts.doctype.address.address import (
@@ -14,48 +12,30 @@ from frappe.model.document import Document
 from frappe.utils import cint, flt, getdate, money_in_words
 
 from vmg_procurement.utils.naming import make_vmg_name
+from vmg_procurement.utils.payment_schedule import price_schedule, validate_portions
 from vmg_procurement.utils.routing import DIRECT_ORDER_ROLE
 from vmg_procurement.utils.settings import get_settings
 
 PRINT_FORMAT = "VMG Local Purchase Order VMG-PRO-F04"
 
 
-class AddressSlot(NamedTuple):
-	"""One address on the order: the link, its read-only rendering, the fields
-	used to type a new one, and which Address flag makes it the supplier's
-	default for that purpose."""
+# Delivery is typed on the order (contact name, mobile and free text): site
+# deliveries go to a scaffold, a tower floor or a gate, none of which is worth
+# an Address record. Invoicing is always the company's own billing address and
+# is never typed at all. The `delivery_address` / `invoicing_address` links and
+# the `new_*_address_*` lines stay on the doctype, hidden, so orders raised
+# before this change still print.
+INVOICING_ADDRESS_TYPE = "Billing"
 
-	link_field: str
-	display_field: str
-	prefix: str
-	address_type: str
-	preferred_key: str
-	label: str
+# The order is approved BEFORE it is submitted: CFO and GM both sign a draft,
+# and the GM's approval is the submit. That way a rejection hands the draft
+# straight back to the purchase department, who correct it and send it round
+# again - no cancel-and-amend, because nothing was ever submitted.
+PENDING_APPROVAL_STATES = ("Pending CFO Approval", "Pending GM Approval")
 
-
-ADDRESS_SLOTS = (
-	AddressSlot(
-		"delivery_address",
-		"delivery_address_display",
-		"new_delivery_address",
-		"Shipping",
-		"is_shipping_address",
-		"Delivery Address",
-	),
-	AddressSlot(
-		"invoicing_address",
-		"invoicing_address_display",
-		"new_invoicing_address",
-		"Billing",
-		"is_primary_address",
-		"Invoicing Address",
-	),
-)
-
-WORKFLOW_STATE_TO_STATUS = {
+DRAFT_STATE_TO_STATUS = {
 	"Pending CFO Approval": "Pending Approval",
 	"Pending GM Approval": "Pending Approval",
-	"Approved": "To Receive",
 	"Rejected": "Rejected",
 }
 
@@ -75,35 +55,49 @@ class VMGLocalPurchaseOrder(Document):
 		self.name = make_vmg_name("LPO", prefix, "#####", self.order_date)
 
 	def validate(self):
+		self.set_company()
+		# the form shows a peek at the next number before the order is saved;
+		# once it has one, the field states the number it actually got
+		self.expected_order_no = self.name
 		self.set_order_route()
 		self.validate_direct_order_permission()
 		self.set_supplier_not_approved()
 		self.validate_unapproved_supplier_route()
 		self.set_required_date_from_requisition()
 		self.set_week_number()
-		self.set_addresses_from_supplier()
+		self.set_invoicing_address_from_company()
 		self.set_address_displays()
 		self.set_terms_defaults()
 		self.set_item_defaults()
 		self.validate_items()
 		self.validate_duplicate_comparison_order()
 		self.calculate_totals()
+		self.set_payment_schedule_from_quotation()
+		self.calculate_payment_schedule()
 		self.set_budget_position()
 		self.set_notification_flags()
 		self.validate_amendment_receipts()
-		if self.docstatus.is_draft():
-			self.status = "Draft"
+		self.validate_rejection_reason()
+		self.handle_resubmission()
+		self.stamp_approval()
+		if self.workflow_state in PENDING_APPROVAL_STATES:
+			# checked on the way out of Draft, not at submit: the CFO must never
+			# be handed an order that the GM's approval would then refuse
+			self.validate_ready_for_approval()
+		self.set_draft_status()
 		self.suppress_notifications_if_disabled()
 
 	def before_submit(self):
-		# runs after validate, so the address exists before the rest of the
-		# submit checks look at it
-		self.create_addresses_if_needed()
-		self.validate_addresses()
+		self.validate_ready_for_approval()
+		self.run_budget_check()
+
+	def validate_ready_for_approval(self):
+		self.validate_delivery_details()
+		self.validate_invoicing_address()
 		self.validate_mandatory_policy_fields()
 		self.validate_justifications()
 		self.validate_terms()
-		self.run_budget_check()
+		validate_portions(self.payment_schedule, _("order"))
 
 	def run_budget_check(self, exclude_self=False):
 		from vmg_procurement.utils.budget import check_budget, record_budget_override
@@ -125,17 +119,12 @@ class VMGLocalPurchaseOrder(Document):
 			self.budget_position = None
 
 	def before_update_after_submit(self):
-		self.validate_rejection_reason()
-		if self.workflow_state == "Approved" and self.has_value_changed("workflow_state"):
-			self.run_budget_check(exclude_self=True)
 		self.suppress_notifications_if_disabled()
 
-	def on_update_after_submit(self):
-		self.stamp_approval()
-		self.sync_status_with_workflow_state()
-
 	def on_submit(self):
-		self.db_set("status", "Pending Approval", update_modified=False)
+		# submit IS the General Manager's approval, so the order goes straight
+		# to the receiving stage
+		self.db_set("status", "To Receive", update_modified=False)
 		update_requisition_ordered_qty(self.purchase_requisition)
 		self.update_comparison_status(ordered=True)
 
@@ -157,19 +146,22 @@ class VMGLocalPurchaseOrder(Document):
 			)
 
 	def stamp_approval(self):
+		"""Record who approved, as part of the save that moves the state."""
 		before = self.get_doc_before_save()
 		if not before or before.workflow_state == self.workflow_state:
 			return
 		stamp = APPROVAL_STAMPS.get((before.workflow_state, self.workflow_state))
 		if stamp:
 			by_field, on_field = stamp
-			self.db_set(by_field, frappe.session.user, update_modified=False)
-			self.db_set(on_field, frappe.utils.now(), update_modified=False)
+			self.set(by_field, frappe.session.user)
+			self.set(on_field, frappe.utils.now())
 
-	def sync_status_with_workflow_state(self):
-		status = WORKFLOW_STATE_TO_STATUS.get(self.workflow_state)
-		if status and self.status != status:
-			self.db_set("status", status, update_modified=False)
+	def set_draft_status(self):
+		"""While the order is still a draft its status follows the approval
+		state. Once submitted, receipts and invoices own the status."""
+		if not self.docstatus.is_draft():
+			return
+		self.status = DRAFT_STATE_TO_STATUS.get(self.workflow_state, "Draft")
 
 	def suppress_notifications_if_disabled(self):
 		if not get_settings().notify_by_email:
@@ -231,7 +223,15 @@ class VMGLocalPurchaseOrder(Document):
 		self.is_direct_order = 1 if self.order_route == "Direct Order" else 0
 
 	def validate_direct_order_permission(self):
-		if self.docstatus != 0 or not self.is_direct_order:
+		if not self.is_direct_order:
+			return
+		# the restriction is on raising a direct order, not on saving one: the
+		# CFO and the GM approve it without holding the procurement role
+		if not (
+			self.is_new()
+			or self.has_value_changed("order_route")
+			or self.has_value_changed("is_direct_order")
+		):
 			return
 		if DIRECT_ORDER_ROLE not in frappe.get_roles():
 			frappe.throw(
@@ -283,78 +283,40 @@ class VMGLocalPurchaseOrder(Document):
 		if anchor and not self.delivery_week_number:
 			self.delivery_week_number = f"WK{getdate(anchor).isocalendar()[1]:02d}"
 
-	def set_addresses_from_supplier(self):
-		"""Pick up the supplier's own addresses when none have been chosen.
+	def set_company(self):
+		if not self.company:
+			self.company = frappe.defaults.get_user_default(
+				"Company"
+			) or frappe.db.get_single_value("Global Defaults", "default_company")
 
-		Mirrors what the form does on the client, so an order created by API or
-		by `make_local_purchase_order` gets the same defaults.
-		"""
-		if not self.supplier:
+	def set_invoicing_address_from_company(self):
+		"""The invoice always comes back to VMG, so the invoicing address is
+		the company's own billing address and is never typed on the order."""
+		if not self.company:
+			self.invoicing_address = None
 			return
-		for slot in ADDRESS_SLOTS:
-			if self.get(slot.link_field):
-				continue
-			self.set(
-				slot.link_field, get_supplier_default_address(self.supplier, slot.preferred_key)
-			)
+		self.invoicing_address = get_company_billing_address(self.company)
 
-	def create_addresses_if_needed(self):
-		"""Turn address lines typed on the order into real Address documents.
-
-		A supplier nobody has ordered from yet has no Address on file, so the
-		lines are captured on the order itself and become an Address linked to
-		the supplier on submit. The next order for that supplier finds it.
-		"""
-		if not self.supplier:
+	def validate_invoicing_address(self):
+		if self.invoicing_address:
 			return
+		frappe.throw(
+			_(
+				"{0} has no Billing address on file. Add one under the company's"
+				" Address list: it is printed on every order as the invoicing address."
+			).format(frappe.bold(self.company or _("The company"))),
+			title=_("Company Address Missing"),
+		)
 
-		created = False
-		for slot in ADDRESS_SLOTS:
-			if self.get(slot.link_field):
-				continue
-			line1 = (self.get(f"{slot.prefix}_line1") or "").strip()
-			if not line1:
-				continue  # validate_addresses reports this
-
-			address = frappe.get_doc(
-				{
-					"doctype": "Address",
-					"address_title": self.supplier_name or self.supplier,
-					"address_type": slot.address_type,
-					"address_line1": line1,
-					"address_line2": (self.get(f"{slot.prefix}_line2") or "").strip(),
-					"city": (self.get(f"{slot.prefix}_city") or "").strip(),
-					"state": (self.get(f"{slot.prefix}_state") or "").strip(),
-					"pincode": (self.get(f"{slot.prefix}_pincode") or "").strip(),
-					"country": self.get(f"{slot.prefix}_country"),
-					slot.preferred_key: 1,
-					"links": [{"link_doctype": "Supplier", "link_name": self.supplier}],
-				}
-			).insert(ignore_permissions=True)
-
-			self.set(slot.link_field, address.name)
-			# the address now lives as its own document; keep one copy, not two
-			for part in ("line1", "line2", "city", "state", "pincode", "country"):
-				self.set(f"{slot.prefix}_{part}", None)
-			created = True
-
-		if created:
-			self.set_address_displays()
-
-	def validate_addresses(self):
-		for slot in ADDRESS_SLOTS:
-			if self.get(slot.link_field):
-				continue
-			frappe.throw(
-				_(
-					"Select {0}, or fill in its Address Line 1 and one will be created"
-					" against {1}."
-				).format(
-					frappe.bold(_(slot.label)),
-					frappe.bold(self.supplier_name or self.supplier or _("the supplier")),
-				),
-				title=_("{0} Required").format(_(slot.label)),
-			)
+	def validate_delivery_details(self):
+		"""Delivery is typed on the order. An order raised before that change
+		carries a linked Address instead, so either one counts."""
+		if (self.delivery_details or "").strip() or self.delivery_address:
+			return
+		frappe.throw(
+			_("Delivery Details are mandatory: say where the goods or the service go"),
+			title=_("Delivery Details Required"),
+		)
 
 	def set_address_displays(self):
 		self.delivery_address_display = (
@@ -378,6 +340,66 @@ class VMGLocalPurchaseOrder(Document):
 			self.contact_display = "\n".join(p for p in parts if p)
 		else:
 			self.contact_display = None
+
+	# --- payment schedule ------------------------------------------------------
+
+	def set_payment_schedule_from_quotation(self):
+		"""The supplier's quoted instalments are the starting point; the buyer
+		may then edit them. Only filled when the order has no rows of its own,
+		so an edited schedule is never overwritten."""
+		if not self.supplier_quotation or self.payment_schedule:
+			return
+		before = self.get_doc_before_save()
+		if before and before.payment_schedule and not self.has_value_changed("supplier_quotation"):
+			# the rows were deliberately cleared: leave the order without a schedule
+			return
+		quoted = frappe.get_all(
+			"VMG Payment Schedule",
+			filters={"parent": self.supplier_quotation, "parenttype": "VMG Supplier Quotation"},
+			fields=["payment_term", "description", "due_date_based_on", "credit_days", "invoice_portion"],
+			order_by="idx asc",
+		)
+		for row in quoted:
+			self.append("payment_schedule", row)
+
+	def calculate_payment_schedule(self):
+		"""Spread the order's grand total over the instalments."""
+		self.payment_schedule_summary = price_schedule(
+			self.payment_schedule, self.grand_total, self.order_date
+		)
+
+	# --- rectification after a rejection --------------------------------------
+
+	def handle_resubmission(self):
+		"""12: a CFO or GM rejection sends the order back to the purchase
+		department. They say what they corrected and send it round again; the
+		old reason is kept on the record and the approval stamps are cleared so
+		the order is approved afresh."""
+		before = self.get_doc_before_save()
+		if not before or before.workflow_state != "Rejected":
+			return
+		if self.workflow_state == "Rejected":
+			return
+
+		if not (self.rectification_remarks or "").strip():
+			frappe.throw(
+				_(
+					"Rectification Remarks are mandatory when sending a rejected order"
+					" back for approval: say what was corrected"
+				),
+				title=_("Rectification Remarks Required"),
+			)
+
+		reason = (before.rejection_reason or "").strip()
+		if reason:
+			stamp = frappe.utils.format_datetime(frappe.utils.now(), "dd-MM-yyyy HH:mm")
+			entry = _("{0} - rejected: {1}").format(stamp, reason)
+			self.rejection_history = "\n".join(
+				part for part in [(self.rejection_history or "").strip(), entry] if part
+			)
+		self.rejection_reason = None
+		for field in ("cfo_approved_by", "cfo_approved_on", "gm_approved_by", "gm_approved_on"):
+			self.set(field, None)
 
 	def set_terms_defaults(self):
 		settings = get_settings()
@@ -570,27 +592,69 @@ class VMGLocalPurchaseOrder(Document):
 		self.calculate_totals()
 
 
-@frappe.whitelist()
-def get_supplier_default_address(supplier, preferred_key="is_shipping_address"):
-	"""The supplier's address for one purpose on the order.
+def get_company_billing_address(company):
+	"""The company's own Billing address: the invoicing address on every order.
 
-	Delivery prefers the supplier's shipping address, invoicing prefers its
-	primary one; either falls back to the other flag and then to any address
-	linked to the supplier. Returns None when the supplier has none on file,
-	which is what puts the address lines on the order itself.
+	Prefers an address the company flagged primary, then any Billing address
+	linked to it, then any address at all, so a bench that never set the flag
+	still prints something sensible.
 	"""
-	if not supplier:
+	if not company:
 		return None
-	if preferred_key not in ("is_shipping_address", "is_primary_address"):
-		preferred_key = "is_shipping_address"
-	other_key = (
-		"is_primary_address" if preferred_key == "is_shipping_address" else "is_shipping_address"
+
+	# an explicit pick in VMG Procurement Settings wins: a company with
+	# several Billing addresses on file cannot be guessed at
+	pinned = get_settings().company_invoicing_address
+	if pinned and frappe.db.exists("Address", pinned):
+		return pinned
+
+	preferred = get_preferred_address("Company", company, "is_primary_address")
+	if preferred:
+		return preferred
+
+	linked = frappe.get_all(
+		"Dynamic Link",
+		filters={"link_doctype": "Company", "link_name": company, "parenttype": "Address"},
+		pluck="parent",
 	)
-	return (
-		get_preferred_address("Supplier", supplier, preferred_key)
-		or get_preferred_address("Supplier", supplier, other_key)
-		or get_default_address("Supplier", supplier, preferred_key)
+	if not linked:
+		return None
+
+	billing = frappe.get_all(
+		"Address",
+		filters={"name": ["in", linked], "address_type": INVOICING_ADDRESS_TYPE, "disabled": 0},
+		order_by="is_primary_address desc, modified asc",
+		pluck="name",
+		limit=1,
 	)
+	if billing:
+		return billing[0]
+
+	return get_default_address("Company", company) or sorted(linked)[0]
+
+
+@frappe.whitelist()
+def peek_next_order_no(division, order_date=None):
+	"""The number this order will be saved under, without reserving it.
+
+	`autoname` burns a number off the series, so the form cannot simply ask
+	for one: it would leave a gap every time somebody opened a draft and
+	closed it. This reads the counter instead and shows what comes next.
+	"""
+	if not division:
+		return None
+	prefix = frappe.db.get_value("VMG Division", division, "prefix")
+	if not prefix:
+		return None
+
+	# make_vmg_name() builds "LPO-<DIV>-<YEAR>-.#####.", and frappe keeps the
+	# counter for that series under the part before the hashes. Plain SQL
+	# because tabSeries has no `modified` column for get_value to order by.
+	year = getdate(order_date or frappe.utils.nowdate()).year
+	series = f"LPO-{prefix.upper()}-{year}-"
+	row = frappe.db.sql("select `current` from `tabSeries` where `name` = %s", series)
+	current = cint(row[0][0]) if row else 0
+	return f"{series}{current + 1:05d}"
 
 
 @frappe.whitelist()

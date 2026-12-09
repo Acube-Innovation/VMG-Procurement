@@ -48,11 +48,15 @@
   "office_use_section",
   "procurement_remarks",
   "approval_log_section",
+  "site_ops_approved_by",
+  "site_ops_approved_on",
   "division_approved_by",
   "division_approved_on",
   "cfo_approved_by",
   "cfo_approved_on",
   "column_break_approval",
+  "procurement_approved_by",
+  "procurement_approved_on",
   "gm_approved_by",
   "gm_approved_on",
   "rejection_reason",
@@ -173,6 +177,8 @@
    "label": "Contract Reference No"
   },
   {
+   "fetch_from": "project.vmg_job_number",
+   "fetch_if_empty": 1,
    "fieldname": "job_number",
    "fieldtype": "Data",
    "label": "Job Number"
@@ -222,37 +228,37 @@
    "label": "Staff Uniform Details"
   },
   {
+   "depends_on": "eval:doc.requisition_type === 'Staff Uniform and PPE'",
    "fieldname": "reason",
    "fieldtype": "Select",
    "in_standard_filter": 1,
    "label": "Reason",
-   "options": "\nNew Joiner\nReplacement\nDamaged\nLost\nAdditional Issue\nSite Requirement",
-   "depends_on": "eval:doc.requisition_type === 'Staff Uniform and PPE'",
-   "mandatory_depends_on": "eval:doc.requisition_type === 'Staff Uniform and PPE'"
+   "mandatory_depends_on": "eval:doc.requisition_type === 'Staff Uniform and PPE'",
+   "options": "\nNew Joiner\nReplacement\nDamaged\nLost\nAdditional Issue\nSite Requirement"
   },
   {
    "fieldname": "column_break_uniform",
    "fieldtype": "Column Break"
   },
   {
+   "depends_on": "eval:doc.requisition_type === 'Staff Uniform and PPE'",
    "fieldname": "reason_remarks",
    "fieldtype": "Small Text",
-   "label": "Reason Remarks",
-   "depends_on": "eval:doc.requisition_type === 'Staff Uniform and PPE'"
+   "label": "Reason Remarks"
   },
   {
+   "depends_on": "eval:doc.requisition_type === 'Staff Uniform and PPE'",
    "fieldname": "uniform_employees_break",
    "fieldtype": "Section Break",
-   "hide_border": 1,
-   "depends_on": "eval:doc.requisition_type === 'Staff Uniform and PPE'"
+   "hide_border": 1
   },
   {
+   "depends_on": "eval:doc.requisition_type === 'Staff Uniform and PPE'",
    "description": "One row per employee and item; the requisition items below are rebuilt from these rows on save",
    "fieldname": "uniform_employees",
    "fieldtype": "Table",
    "label": "Uniform Employees",
-   "options": "VMG Uniform Request Item",
-   "depends_on": "eval:doc.requisition_type === 'Staff Uniform and PPE'"
+   "options": "VMG Uniform Request Item"
   },
   {
    "fieldname": "items_section",
@@ -263,8 +269,7 @@
    "fieldname": "items",
    "fieldtype": "Table",
    "label": "Items",
-   "options": "VMG Purchase Requisition Item",
-   "reqd": 1
+   "options": "VMG Purchase Requisition Item"
   },
   {
    "fieldname": "supplier_suggestion_section",
@@ -335,6 +340,20 @@
    "label": "Approval Log"
   },
   {
+   "fieldname": "site_ops_approved_by",
+   "fieldtype": "Link",
+   "label": "Site Operation Manager Approved By",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "site_ops_approved_on",
+   "fieldtype": "Datetime",
+   "label": "Site Operation Manager Approved On",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.division_approved_by",
    "fieldname": "division_approved_by",
    "fieldtype": "Link",
    "label": "Division Approved By",
@@ -343,6 +362,7 @@
    "read_only": 1
   },
   {
+   "depends_on": "eval:doc.division_approved_by",
    "fieldname": "division_approved_on",
    "fieldtype": "Datetime",
    "label": "Division Approved On",
@@ -350,6 +370,7 @@
    "read_only": 1
   },
   {
+   "depends_on": "eval:doc.cfo_approved_by",
    "fieldname": "cfo_approved_by",
    "fieldtype": "Link",
    "label": "CFO Approved By",
@@ -358,6 +379,7 @@
    "read_only": 1
   },
   {
+   "depends_on": "eval:doc.cfo_approved_by",
    "fieldname": "cfo_approved_on",
    "fieldtype": "Datetime",
    "label": "CFO Approved On",
@@ -369,6 +391,20 @@
    "fieldtype": "Column Break"
   },
   {
+   "fieldname": "procurement_approved_by",
+   "fieldtype": "Link",
+   "label": "Procurement Approved By",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "procurement_approved_on",
+   "fieldtype": "Datetime",
+   "label": "Procurement Approved On",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.gm_approved_by",
    "fieldname": "gm_approved_by",
    "fieldtype": "Link",
    "label": "GM Approved By",
@@ -377,6 +413,7 @@
    "read_only": 1
   },
   {
+   "depends_on": "eval:doc.gm_approved_by",
    "fieldname": "gm_approved_on",
    "fieldtype": "Datetime",
    "label": "GM Approved On",
