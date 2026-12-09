@@ -7,6 +7,7 @@ from frappe.model.document import Document
 from frappe.utils import flt, getdate, money_in_words, nowdate
 
 from vmg_procurement.utils.naming import make_vmg_name
+from vmg_procurement.utils.payment_schedule import price_schedule, validate_portions
 
 
 class VMGSupplierQuotation(Document):
@@ -27,12 +28,23 @@ class VMGSupplierQuotation(Document):
 		self.validate_rates()
 		self.validate_valid_till()
 		self.calculate_totals()
+		self.calculate_payment_schedule()
 		self.warn_on_item_mismatch()
 		if self.docstatus.is_draft():
 			self.status = "Draft"
 
 	def before_submit(self):
 		self.validate_duplicate_quotation()
+		validate_portions(self.payment_schedule, _("quotation"))
+
+	def calculate_payment_schedule(self):
+		"""Price the quoted instalments against this quotation's own total, so
+		the buyer sees what each one is worth before the order is raised."""
+		price_schedule(
+			self.payment_schedule,
+			self.grand_total,
+			self.supplier_quotation_date or self.transaction_date,
+		)
 
 	def on_submit(self):
 		self.db_set("status", "Submitted", update_modified=False)

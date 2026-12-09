@@ -20,6 +20,7 @@
   "default_input_vat_account",
   "default_expense_account",
   "default_tax_template",
+  "company_invoicing_address",
   "over_receipt_tolerance_percent",
   "uniform_reissue_months",
   "rfq_default_message",
@@ -127,6 +128,13 @@
    "fieldtype": "Link",
    "label": "Default Tax Template",
    "options": "Purchase Taxes and Charges Template"
+  },
+  {
+   "description": "Printed on every Local Purchase Order as the address the supplier must invoice. Leave empty to use the company's preferred Billing address.",
+   "fieldname": "company_invoicing_address",
+   "fieldtype": "Link",
+   "label": "Company Invoicing Address",
+   "options": "Address"
   },
   {
    "default": "0",

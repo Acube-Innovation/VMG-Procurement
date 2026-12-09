@@ -7,6 +7,10 @@ frappe.listview_settings["VMG Purchase Requisition"] = {
 	get_indicator(doc) {
 		const colours = {
 			"Draft": "red",
+			"Pending Site Operation Manager Approval": "orange",
+			"Pending Procurement Approval": "orange",
+			// retired states, still carried by documents approved before the
+			// workflow was rebuilt
 			"Pending Division Approval": "orange",
 			"Pending CFO Approval": "orange",
 			"Pending GM Approval": "orange",

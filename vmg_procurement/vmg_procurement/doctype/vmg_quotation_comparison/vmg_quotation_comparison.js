@@ -112,9 +112,10 @@ frappe.ui.form.on("VMG Quotation Comparison", {
 			}
 		}
 
+		// submitting the comparison is the approval: it carries no workflow
 		if (
 			frm.doc.docstatus === 1 &&
-			frm.doc.workflow_state === "Approved" &&
+			frm.doc.status !== "Rejected" &&
 			frappe.user.has_role(["VMG Procurement User", "VMG Procurement Manager"])
 		) {
 			frm.add_custom_button(
@@ -161,11 +162,65 @@ frappe.ui.form.on("VMG Quotation Comparison", {
 		const row = (frm.doc.suppliers || []).find(
 			(r) => r.supplier_quotation === frm.doc.selected_quotation
 		);
-		if (row) {
-			frm.set_value("selected_supplier", row.supplier);
-		}
+		frm.set_value("selected_supplier", row ? row.supplier : null);
+		(frm.doc.suppliers || []).forEach((r) => {
+			r.is_selected =
+				frm.doc.selected_quotation && r.supplier_quotation === frm.doc.selected_quotation
+					? 1
+					: 0;
+		});
+		frm.refresh_field("suppliers");
+		pull_selected_details(frm);
 	},
 });
+
+// The Selected tick on a supplier row is the award. Pull that row's supplier
+// and quotation into the Selection tab, and untick every other row: a single
+// supplier comparison awards one of them. The server does the same on save,
+// so the two agree whichever end the user works from.
+frappe.ui.form.on("VMG Comparison Supplier", {
+	is_selected(frm, cdt, cdn) {
+		const row = locals[cdt][cdn];
+		if (frm.doc.award_mode === "Split by Item") {
+			frappe.msgprint(
+				__("In Split by Item mode the award follows the Awarded Column on each line")
+			);
+			return;
+		}
+		if (!cint(row.is_selected)) {
+			if (frm.doc.selected_quotation === row.supplier_quotation) {
+				frm.set_value("selected_quotation", null);
+				frm.set_value("selected_supplier", null);
+				pull_selected_details(frm);
+			}
+			return;
+		}
+		if (!row.supplier_quotation) {
+			frappe.msgprint(
+				__("{0} has no quotation to award", [row.supplier_name || row.supplier])
+			);
+			row.is_selected = 0;
+			frm.refresh_field("suppliers");
+			return;
+		}
+		(frm.doc.suppliers || []).forEach((other) => {
+			if (other.name !== row.name) other.is_selected = 0;
+		});
+		frm.refresh_field("suppliers");
+		frm.set_value("selected_quotation", row.supplier_quotation);
+		frm.set_value("selected_supplier", row.supplier);
+	},
+});
+
+// Mirror the awarded row's figures into the Selection tab so the decision can
+// be read without scrolling back up to the supplier table.
+function pull_selected_details(frm) {
+	const row = (frm.doc.suppliers || []).find(
+		(r) => r.supplier_quotation === frm.doc.selected_quotation
+	);
+	frm.set_value("awarded_value", row ? row.grand_total : 0);
+	frm.set_value("is_lowest_price", row && cint(row.is_lowest_total) ? 1 : 0);
+}
 
 frappe.ui.form.on("VMG Comparison Item", {
 	awarded_column(frm, cdt, cdn) {

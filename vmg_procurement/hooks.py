@@ -40,6 +40,7 @@ fixtures = [
 					"Asset",
 					"Payment Entry Reference",
 					"Payment Entry",
+					"Project",
 				],
 			],
 			["fieldname", "like", "vmg_%"],
@@ -61,6 +62,7 @@ fixtures = [
 				[
 					"Draft",
 					"Pending Division Approval",
+					"Pending Site Operation Manager Approval",
 					"Pending CFO Approval",
 					"Pending GM Approval",
 					"Pending Procurement Approval",
@@ -74,7 +76,20 @@ fixtures = [
 	},
 	{
 		"dt": "Workflow Action Master",
-		"filters": [["name", "in", ["Submit", "Approve", "Reject", "Forward to CFO"]]],
+		"filters": [
+			[
+				"name",
+				"in",
+				[
+					"Submit",
+					"Send for Approval",
+					"Approve",
+					"Reject",
+					"Forward to CFO",
+					"Resubmit",
+				],
+			]
+		],
 	},
 	{"dt": "Number Card", "filters": [["name", "like", "VMG %"]]},
 	{"dt": "Dashboard Chart", "filters": [["name", "like", "VMG %"]]},
@@ -214,6 +229,10 @@ required_apps = ["erpnext"]
 # entries are inert until those DocTypes are built in steps 05 / 09.
 
 doc_events = {
+	"Supplier": {
+		# on_update fires on insert too, so one entry covers creation and edits
+		"on_update": "vmg_procurement.utils.supplier.sync_primary_contact",
+	},
 	"Material Request": {
 		"before_insert": "vmg_procurement.utils.asset_chain.set_asset_naming_series",
 		"validate": "vmg_procurement.utils.asset_chain.set_asset_naming_series",

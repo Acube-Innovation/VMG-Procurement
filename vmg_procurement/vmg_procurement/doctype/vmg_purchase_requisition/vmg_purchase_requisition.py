@@ -9,7 +9,16 @@ from frappe.utils import cint, flt, getdate, nowdate
 from vmg_procurement.utils.naming import make_vmg_name
 from vmg_procurement.utils.settings import get_settings
 
+# A requisition is raised by the site and approved by the Site Operation
+# Manager, then by the Purchase Department. The older Division Manager -> CFO
+# -> GM chain was retired by
+# patches/v0_1/rebuild_pr_site_operation_workflow.py, which also moves any
+# document parked on one of those states onto the matching new one. The retired
+# states stay in the map so a document mid-flight at the moment of the upgrade
+# still reports a sensible status.
 WORKFLOW_STATE_TO_STATUS = {
+	"Pending Site Operation Manager Approval": "Pending Approval",
+	"Pending Procurement Approval": "Pending Approval",
 	"Pending Division Approval": "Pending Approval",
 	"Pending CFO Approval": "Pending Approval",
 	"Pending GM Approval": "Pending Approval",
@@ -17,14 +26,19 @@ WORKFLOW_STATE_TO_STATUS = {
 	"Rejected": "Rejected",
 }
 
-# (state cleared by an Approve action, state entered) -> stamp fields
+# (state cleared by an Approve action, state entered) -> stamp fields.
+# `division_approved_*` / `cfo_approved_*` / `gm_approved_*` are deliberately
+# left on the doctype: requisitions approved before the change carry those
+# stamps and the audit trail should stay readable. Nothing writes them now.
 APPROVAL_STAMPS = {
-	("Pending Division Approval", "Pending CFO Approval"): (
-		"division_approved_by",
-		"division_approved_on",
+	("Pending Site Operation Manager Approval", "Pending Procurement Approval"): (
+		"site_ops_approved_by",
+		"site_ops_approved_on",
 	),
-	("Pending CFO Approval", "Pending GM Approval"): ("cfo_approved_by", "cfo_approved_on"),
-	("Pending GM Approval", "Approved"): ("gm_approved_by", "gm_approved_on"),
+	("Pending Procurement Approval", "Approved"): (
+		"procurement_approved_by",
+		"procurement_approved_on",
+	),
 }
 
 

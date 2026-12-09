@@ -11,24 +11,16 @@ from vmg_procurement.utils.settings import get_settings
 
 MAX_COLUMNS = 5  # fixed column design of VMG Comparison Item (VMG-PRO-F02)
 
-# A comparison is approved by the CFO and then the GM. The Division Manager was
-# dropped from this chain by patches/v0_1/drop_qc_division_approval.py, which
-# also moves any document parked on that state over to the CFO -- so no live
-# document can still report "Pending Division Approval".
-WORKFLOW_STATE_TO_STATUS = {
-	"Pending CFO Approval": "Pending Approval",
-	"Pending GM Approval": "Pending Approval",
-	"Approved": "Approved",
-	"Rejected": "Rejected",
-}
-
-# `division_approved_by` / `division_approved_on` are deliberately left on the
-# doctype: comparisons approved before the change carry those stamps and the
-# audit trail should stay readable. Nothing writes them any more.
-APPROVAL_STAMPS = {
-	("Pending CFO Approval", "Pending GM Approval"): ("cfo_approved_by", "cfo_approved_on"),
-	("Pending GM Approval", "Approved"): ("gm_approved_by", "gm_approved_on"),
-}
+# A comparison no longer carries an approval workflow at all
+# (patches/v0_1/drop_qc_approval_workflow.py removed it): submitting the
+# comparison IS the approval, because the spend decision is taken on the Local
+# Purchase Order, which keeps its CFO -> GM chain. The states below are what a
+# comparison approved under the old chain still reports, and the stamps are
+# left on the doctype so that audit trail stays readable. Nothing writes them.
+# The comparison has no approval workflow: submitting it IS the decision, so
+# a submitted comparison is simply "Submitted" and may be ordered from. The
+# `workflow_state` and `rejection_reason` fields survive, hidden, for the
+# comparisons that went round the retired CFO/GM chain.
 
 
 class VMGQuotationComparison(Document):
@@ -67,44 +59,19 @@ class VMGQuotationComparison(Document):
 		self.validate_selection_complete()
 		self.validate_selected_quotation_not_expired()
 		self.validate_justification()
+		# set here rather than in on_submit so the value is part of this save
+		# and the "QC Submitted" notification sees the change
+		self.status = "Submitted"
 
 	def before_update_after_submit(self):
-		self.validate_rejection_reason()
 		self.suppress_notifications_if_disabled()
 
-	def on_update_after_submit(self):
-		self.stamp_approval()
-		self.sync_status_with_workflow_state()
-
 	def on_submit(self):
-		self.db_set("status", "Pending Approval", update_modified=False)
 		self.propagate_selection(selected=True)
 
 	def on_cancel(self):
 		self.db_set("status", "Cancelled", update_modified=False)
 		self.propagate_selection(selected=False)
-
-	def validate_rejection_reason(self):
-		if self.workflow_state == "Rejected" and not (self.rejection_reason or "").strip():
-			frappe.throw(
-				_("Rejection Reason is mandatory when rejecting a comparison"),
-				title=_("Rejection Reason Required"),
-			)
-
-	def stamp_approval(self):
-		before = self.get_doc_before_save()
-		if not before or before.workflow_state == self.workflow_state:
-			return
-		stamp = APPROVAL_STAMPS.get((before.workflow_state, self.workflow_state))
-		if stamp:
-			by_field, on_field = stamp
-			self.db_set(by_field, frappe.session.user, update_modified=False)
-			self.db_set(on_field, frappe.utils.now(), update_modified=False)
-
-	def sync_status_with_workflow_state(self):
-		status = WORKFLOW_STATE_TO_STATUS.get(self.workflow_state)
-		if status and self.status != status:
-			self.db_set("status", status, update_modified=False)
 
 	def suppress_notifications_if_disabled(self):
 		if not get_settings().notify_by_email:
@@ -169,6 +136,52 @@ class VMGQuotationComparison(Document):
 		elif action == "Warn":
 			frappe.msgprint(message, title=_("Minimum Suppliers Not Met"), indicator="orange")
 
+	def adopt_ticked_supplier_row(self):
+		"""The Selected tick on a supplier row drives the Selection tab.
+
+		Ticking a row is the natural way to award the comparison, so that tick
+		is read as the instruction: the row's supplier and quotation are
+		pulled into the Selection tab. Choosing the quotation in the Selection
+		tab still works and ticks the row back, so the two stay in step
+		whichever end the user works from.
+		"""
+		ticked = [row for row in self.suppliers if cint(row.is_selected)]
+		if not ticked:
+			if self.selected_quotation and self.was_ticked(self.selected_quotation):
+				# the award was ticked before and the user has just cleared it:
+				# that is how a selection is undone
+				self.selected_quotation = None
+				self.selected_supplier = None
+			return
+
+		if len(ticked) == 1:
+			row = ticked[0]
+		else:
+			# several rows ticked: the one that is not already the award is
+			# what the user has just asked for
+			fresh = [r for r in ticked if r.supplier_quotation != self.selected_quotation]
+			if len(fresh) != 1:
+				frappe.throw(
+					_(
+						"Tick one supplier only: this comparison awards a single"
+						" supplier. Set Award Mode to Split by Item to award line by line."
+					),
+					title=_("More Than One Supplier Ticked"),
+				)
+			row = fresh[0]
+
+		if row.supplier_quotation == self.selected_quotation:
+			return
+		if not row.supplier_quotation:
+			frappe.throw(
+				_("Row {0}: {1} has no quotation to award").format(
+					row.idx, frappe.bold(row.supplier_name or row.supplier)
+				),
+				title=_("No Quotation"),
+			)
+		self.selected_quotation = row.supplier_quotation
+		self.selected_supplier = row.supplier
+
 	def sync_selection(self):
 		"""Keep selected_supplier / row flags consistent with the award. In
 		Split by Item mode multiple supplier rows can be selected (one per
@@ -179,6 +192,7 @@ class VMGQuotationComparison(Document):
 		for row in self.items:
 			row.awarded_column = None
 			row.awarded_supplier = None
+		self.adopt_ticked_supplier_row()
 		if self.selected_quotation:
 			row = next(
 				(r for r in self.suppliers if r.supplier_quotation == self.selected_quotation),
@@ -200,6 +214,9 @@ class VMGQuotationComparison(Document):
 			self.awarded_value = frappe.db.get_value(
 				"VMG Supplier Quotation", self.selected_quotation, "grand_total"
 			)
+		else:
+			self.selected_supplier = None
+			self.awarded_value = 0
 
 	def sync_item_awards(self):
 		"""Split by Item: validate each awarded column, stamp the supplier name
@@ -528,7 +545,7 @@ def compute_ordered_status(comparison_name):
 	"""Recompute the post-approval status from the submitted LPOs against the
 	comparison. Single mode: any LPO -> Ordered. Split by Item: every awarded
 	quotation needs its own submitted LPO -> Ordered; some -> Partially
-	Ordered; none -> Approved."""
+	Ordered; none -> Submitted."""
 	comparison = frappe.get_doc("VMG Quotation Comparison", comparison_name)
 	ordered_quotations = set(
 		frappe.get_all(
@@ -543,8 +560,8 @@ def compute_ordered_status(comparison_name):
 			return "Ordered"
 		if ordered_quotations:
 			return "Partially Ordered"
-		return "Approved"
-	return "Ordered" if ordered_quotations else "Approved"
+		return "Submitted"
+	return "Ordered" if ordered_quotations else "Submitted"
 
 
 def _match_quotation_line(lines, used, comparison_row, column):
@@ -563,24 +580,25 @@ def _match_quotation_line(lines, used, comparison_row, column):
 
 @frappe.whitelist()
 def make_lpo_from_comparison(source_name, target_doc=None, supplier_quotation=None):
-	"""Approved comparison -> VMG Local Purchase Order (route: From Comparison).
-	Server-enforced: only a submitted comparison in workflow state Approved may
-	create an LPO. Single mode copies the selected quotation's items; Split by
+	"""Submitted comparison -> VMG Local Purchase Order (route: From Comparison).
+	Server-enforced: only a submitted comparison may create an LPO. Single mode copies the selected quotation's items; Split by
 	Item mode needs supplier_quotation (one of the awarded quotations) and
 	copies only the lines awarded to that supplier, so each awarded supplier
 	gets their own LPO (Comparative Statement pattern)."""
 	from frappe.model.mapper import get_mapped_doc
 
-	docstatus, workflow_state = frappe.db.get_value(
-		"VMG Quotation Comparison", source_name, ["docstatus", "workflow_state"]
+	docstatus, status = frappe.db.get_value(
+		"VMG Quotation Comparison", source_name, ["docstatus", "status"]
 	)
-	if docstatus != 1 or workflow_state != "Approved":
+	# the comparison has no approval workflow: submitting it is the decision.
+	# A comparison rejected under the retired chain is still out of bounds.
+	if docstatus != 1 or status == "Rejected":
 		frappe.throw(
 			_(
-				"Only an Approved comparison may create a Local Purchase Order"
-				" (current state: {0})"
-			).format(frappe.bold(workflow_state or "Draft")),
-			title=_("Not Approved"),
+				"Only a submitted comparison may create a Local Purchase Order"
+				" (current status: {0})"
+			).format(frappe.bold(status or _("Draft"))),
+			title=_("Not Submitted"),
 		)
 
 	def set_missing_values(source, target):

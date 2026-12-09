@@ -147,18 +147,18 @@
    "options": "Single Supplier\nSplit by Item"
   },
   {
+   "depends_on": "eval:doc.award_mode !== 'Split by Item'",
    "fieldname": "selected_supplier",
    "fieldtype": "Link",
    "label": "Selected Supplier",
-   "options": "Supplier",
-   "depends_on": "eval:doc.award_mode !== 'Split by Item'"
+   "options": "Supplier"
   },
   {
+   "depends_on": "eval:doc.award_mode !== 'Split by Item'",
    "fieldname": "selected_quotation",
    "fieldtype": "Link",
    "label": "Selected Quotation",
-   "options": "VMG Supplier Quotation",
-   "depends_on": "eval:doc.award_mode !== 'Split by Item'"
+   "options": "VMG Supplier Quotation"
   },
   {
    "fieldname": "selection_basis",
@@ -254,11 +254,11 @@
   },
   {
    "allow_on_submit": 1,
+   "depends_on": "eval:doc.rejection_reason",
    "description": "Mandatory when rejecting",
    "fieldname": "rejection_reason",
    "fieldtype": "Small Text",
    "label": "Rejection Reason",
-   "mandatory_depends_on": "eval:doc.workflow_state == \"Rejected\"",
    "no_copy": 1
   },
   {
@@ -274,14 +274,14 @@
    "in_standard_filter": 1,
    "label": "Status",
    "no_copy": 1,
-   "options": "Draft\nPending Approval\nApproved\nPartially Ordered\nOrdered\nRejected\nCancelled",
+   "options": "Draft\nSubmitted\nPartially Ordered\nOrdered\nRejected\nCancelled",
    "read_only": 1
   },
   {
    "allow_on_submit": 1,
+   "depends_on": "eval:doc.workflow_state",
    "fieldname": "workflow_state",
    "fieldtype": "Link",
-   "in_standard_filter": 1,
    "label": "Workflow State",
    "no_copy": 1,
    "options": "Workflow State",

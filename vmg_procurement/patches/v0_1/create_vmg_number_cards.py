@@ -18,7 +18,8 @@ CARDS = [
 		"name": "VMG LPOs Pending Approval",
 		"document_type": "VMG Local Purchase Order",
 		"filters": [
-			["VMG Local Purchase Order", "docstatus", "=", 1],
+			# the CFO and the GM approve a draft: the order submits on approval
+			["VMG Local Purchase Order", "docstatus", "=", 0],
 			["VMG Local Purchase Order", "workflow_state", "in", ["Pending CFO Approval", "Pending GM Approval"]],
 		],
 	},

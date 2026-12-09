@@ -30,6 +30,8 @@
   "column_break_commercial",
   "incoterm_or_delivery_place",
   "is_approved_supplier",
+  "payment_schedule_section",
+  "payment_schedule",
   "totals_section",
   "total",
   "discount_amount",
@@ -169,6 +171,7 @@
    "label": "Delivery Time in Days"
   },
   {
+   "description": "What the supplier wrote. Break it into instalments in the Payment Schedule below so the order can carry them.",
    "fieldname": "payment_terms",
    "fieldtype": "Small Text",
    "label": "Payment Terms"
@@ -246,6 +249,18 @@
    "label": "In Words",
    "length": 240,
    "read_only": 1
+  },
+  {
+   "fieldname": "payment_schedule_section",
+   "fieldtype": "Section Break",
+   "label": "Payment Schedule"
+  },
+  {
+   "description": "The instalments quoted. A Local Purchase Order raised against this quotation pulls these rows and the buyer may edit them.",
+   "fieldname": "payment_schedule",
+   "fieldtype": "Table",
+   "label": "Payment Schedule",
+   "options": "VMG Payment Schedule"
   },
   {
    "fieldname": "status_section",

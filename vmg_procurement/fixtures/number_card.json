@@ -65,7 +65,7 @@
   "document_type": "VMG Local Purchase Order",
   "dynamic_filters_json": null,
   "filters_config": null,
-  "filters_json": "[[\"VMG Local Purchase Order\", \"docstatus\", \"=\", 1], [\"VMG Local Purchase Order\", \"workflow_state\", \"in\", [\"Pending CFO Approval\", \"Pending GM Approval\"]]]",
+  "filters_json": "[[\"VMG Local Purchase Order\", \"docstatus\", \"=\", 0], [\"VMG Local Purchase Order\", \"workflow_state\", \"in\", [\"Pending CFO Approval\", \"Pending GM Approval\"]]]",
   "function": "Count",
   "is_public": 1,
   "is_standard": 0,
